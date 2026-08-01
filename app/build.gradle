@@ -1,0 +1,48 @@
+plugins {
+    id "com.android.application"
+}
+
+def releaseKeystoreFile = System.getenv("ANDROID_KEYSTORE_FILE")
+
+android {
+    namespace "com.longtoon.viewer"
+    compileSdk 35
+
+    defaultConfig {
+        applicationId "com.longtoon.viewer"
+        minSdk 26
+        targetSdk 35
+        versionCode 15
+        versionName "4.5.1"
+    }
+
+    signingConfigs {
+        release {
+            if (releaseKeystoreFile) {
+                storeFile file(releaseKeystoreFile)
+                storePassword System.getenv("ANDROID_KEYSTORE_PASSWORD")
+                keyAlias System.getenv("ANDROID_KEY_ALIAS")
+                keyPassword System.getenv("ANDROID_KEY_PASSWORD")
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled false
+            if (releaseKeystoreFile) {
+                signingConfig signingConfigs.release
+            }
+            proguardFiles getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro"
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation fileTree(dir: "libs", include: ["*.jar"])
+}
