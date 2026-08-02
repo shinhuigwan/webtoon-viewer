@@ -12,8 +12,8 @@ android {
         applicationId "com.longtoon.viewer"
         minSdk 26
         targetSdk 35
-        versionCode 16
-        versionName "4.6.0"
+        versionCode 22
+        versionName "4.9.2"
     }
 
     signingConfigs {
@@ -28,6 +28,10 @@ android {
     }
 
     buildTypes {
+        debug {
+            applicationIdSuffix ".debug"
+            versionNameSuffix "-pc-test"
+        }
         release {
             minifyEnabled false
             if (releaseKeystoreFile) {

@@ -14,11 +14,18 @@ import android.graphics.Color;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
+import android.media.AudioAttributes;
 import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Build;
+import android.speech.tts.TextToSpeech;
+import android.speech.tts.UtteranceProgressListener;
+import android.speech.tts.Voice;
+import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.style.BackgroundColorSpan;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
@@ -56,6 +63,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.charset.Charset;
 import java.net.URL;
 import java.text.Collator;
+import java.text.BreakIterator;
 import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -83,6 +91,12 @@ public final class MainActivity extends Activity {
     private static final String KEY_SWIPE_SENSITIVITY = "viewer_swipe_sensitivity_v2";
     private static final String KEY_CONTENT_MODE = "content_mode_v1";
     private static final String KEY_NOVEL_FONT_SIZE = "novel_font_size_v1";
+    private static final String KEY_TTS_RATE = "novel_tts_rate_v1";
+    private static final String KEY_TTS_VOICE = "novel_tts_voice_v1";
+    private static final String KEY_TTS_ENABLED = "novel_tts_enabled_v1";
+    private static final String KEY_TTS_CONTROLS_EXPANDED = "novel_tts_controls_expanded_v1";
+    private static final String KEY_TTS_PITCH = "novel_tts_pitch_v1";
+    private static final String KEY_TTS_PAUSE_MODE = "novel_tts_pause_mode_v1";
     private static final String KEY_DOWNLOAD_URL = "mobile_download_url_v1";
     private static final String KEY_LIBRARY_BACKGROUND = "app_theme_v3";
     private static final String STATE_SCREEN = "screen";
@@ -212,11 +226,31 @@ public final class MainActivity extends Activity {
     private Button sideNextButton;
     private Button novelBottomPreviousButton;
     private Button novelBottomNextButton;
+    private Button novelTtsPlayButton;
+    private Button novelTtsRateButton;
+    private Button novelTtsVoiceButton;
     private LongImageView imageView;
     private PageStripView pageStripView;
     private ScrollView novelScroll;
     private TextView novelText;
     private TextView novelFontValue;
+    private TextToSpeech novelTts;
+    private final List<TtsSegment> novelTtsSegments = new ArrayList<>();
+    private String novelTtsFullText = "";
+    private String novelTtsEntryKey = "";
+    private String activeTtsUtterance = "";
+    private int novelTtsIndex;
+    private int novelTtsSession;
+    private float novelTtsRate = 1f;
+    private float novelTtsPitch = 1f;
+    private int novelTtsPauseMode;
+    private boolean novelTtsEnabled = true;
+    private boolean novelTtsControlsExpanded = true;
+    private boolean novelTtsReady;
+    private boolean novelTtsInitializationComplete;
+    private boolean novelTtsPlaying;
+    private boolean novelTtsPendingPlay;
+    private boolean novelTtsAutoPlayNext;
     private FrameLayout viewerRoot;
     private LinearLayout viewerToolbar;
     private LinearLayout viewerBottomBar;
@@ -245,6 +279,17 @@ public final class MainActivity extends Activity {
     private final LruCache<String, Bitmap> coverCache = new LruCache<String, Bitmap>(8 * 1024 * 1024) {
         @Override protected int sizeOf(String key, Bitmap value) { return value.getByteCount(); }
     };
+
+    private static final class TtsSegment {
+        final String text;
+        final int start;
+        final int end;
+        TtsSegment(String text, int start, int end) {
+            this.text = text;
+            this.start = start;
+            this.end = end;
+        }
+    }
 
     private final BroadcastReceiver crawlerReceiver = new BroadcastReceiver() {
         @Override public void onReceive(Context context, Intent intent) {
@@ -306,6 +351,14 @@ public final class MainActivity extends Activity {
                 ? ViewerMode.NOVEL : ViewerMode.WEBTOON;
         novelFontSize = Math.max(12, Math.min(30,
                 preferences.getInt(KEY_NOVEL_FONT_SIZE, 16)));
+        novelTtsRate = Math.max(0.6f, Math.min(2f,
+                preferences.getFloat(KEY_TTS_RATE, 1f)));
+        novelTtsPitch = Math.max(0.75f, Math.min(1.25f,
+                preferences.getFloat(KEY_TTS_PITCH, 1f)));
+        novelTtsEnabled = preferences.getBoolean(KEY_TTS_ENABLED, true);
+        novelTtsControlsExpanded = preferences.getBoolean(KEY_TTS_CONTROLS_EXPANDED, true);
+        novelTtsPauseMode = Math.max(0, Math.min(2,
+                preferences.getInt(KEY_TTS_PAUSE_MODE, 0)));
         libraryBackground = Math.max(0, Math.min(11,
                 preferences.getInt(KEY_LIBRARY_BACKGROUND, 0)));
         viewerScale = imageFitScale();
@@ -313,6 +366,7 @@ public final class MainActivity extends Activity {
         getWindow().setStatusBarColor(INK);
         getWindow().setNavigationBarColor(INK);
         setLightSystemBarIcons(false);
+        initializeNovelTts();
 
         if (savedInstanceState != null) {
             restoreScreen = savedInstanceState.getString(STATE_SCREEN);
@@ -1290,6 +1344,7 @@ public final class MainActivity extends Activity {
         autoAdvanceScheduled = false;
         autoAdvanceToken++;
         viewerChromeVisible = true;
+        final boolean showTtsControls = novelTtsEnabled && novelTtsControlsExpanded;
         final int background = darkTheme ? Color.rgb(31, 33, 36) : Color.rgb(246, 244, 239);
         final int surface = darkTheme ? Color.rgb(36, 38, 41) : Color.WHITE;
         final int border = darkTheme ? Color.rgb(61, 64, 69) : Color.rgb(215, 211, 204);
@@ -1311,9 +1366,13 @@ public final class MainActivity extends Activity {
         novelScroll.setVerticalScrollBarEnabled(true);
         novelText = label("", novelFontSize, text, Typeface.NORMAL);
         novelText.setLineSpacing(dp(7), 1.32f);
-        novelText.setPadding(dp(wide() ? 70 : 25), dp(176), dp(wide() ? 70 : 25), dp(108));
+        novelText.setPadding(dp(wide() ? 70 : 25), dp(176), dp(wide() ? 70 : 25),
+                dp(showTtsControls ? 156 : 110));
         novelText.setTextIsSelectable(true);
-        novelText.setText(entry.displayName + "\n\n" + readNovelText(entry));
+        String novelBody = readNovelText(entry);
+        novelTtsFullText = entry.displayName + "\n\n" + novelBody;
+        novelText.setText(novelTtsFullText);
+        prepareNovelTts(entry, novelBody, entry.displayName.length() + 2);
         novelScroll.addView(novelText, new ScrollView.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -1371,10 +1430,42 @@ public final class MainActivity extends Activity {
         viewerToolbar.addView(fontRow, fontParams);
 
         viewerBottomBar = new LinearLayout(this);
+        viewerBottomBar.setOrientation(LinearLayout.VERTICAL);
         viewerBottomBar.setGravity(Gravity.CENTER);
-        viewerBottomBar.setPadding(dp(8), dp(8), dp(8), dp(8));
+        viewerBottomBar.setPadding(dp(8), dp(6), dp(8), dp(6));
         viewerBottomBar.setBackgroundColor(surface);
         viewerBottomBar.setElevation(dp(12));
+
+        LinearLayout ttsRow = new LinearLayout(this);
+        ttsRow.setGravity(Gravity.CENTER);
+        Button ttsPrevious = novelTopButton("◀", text, border);
+        novelTtsPlayButton = novelTopButton("▶", text, border);
+        Button ttsStop = novelTopButton("■", text, border);
+        Button ttsNext = novelTopButton("▶|", text, border);
+        novelTtsRateButton = novelTopButton(ttsRateLabel(), text, border);
+        novelTtsVoiceButton = novelTopButton("음성", text, border);
+        ttsPrevious.setContentDescription("이전 문장");
+        novelTtsPlayButton.setContentDescription("음성 재생 또는 일시정지");
+        ttsStop.setContentDescription("음성 정지");
+        ttsNext.setContentDescription("다음 문장");
+        novelTtsRateButton.setContentDescription("음성 속도");
+        novelTtsVoiceButton.setContentDescription("한국어 음성 선택");
+        ttsPrevious.setOnClickListener(view -> moveNovelTts(-1));
+        novelTtsPlayButton.setOnClickListener(view -> toggleNovelTts());
+        ttsStop.setOnClickListener(view -> stopNovelTts(true));
+        ttsNext.setOnClickListener(view -> moveNovelTts(1));
+        novelTtsRateButton.setOnClickListener(view -> cycleNovelTtsRate());
+        novelTtsVoiceButton.setOnClickListener(view -> showNovelTtsVoiceDialog());
+        Button[] ttsButtons = {ttsPrevious, novelTtsPlayButton, ttsStop, ttsNext,
+                novelTtsRateButton, novelTtsVoiceButton};
+        for (int i = 0; i < ttsButtons.length; i++) {
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(40), 1f);
+            if (i > 0) params.setMargins(dp(5), 0, 0, 0);
+            ttsRow.addView(ttsButtons[i], params);
+        }
+
+        LinearLayout navigationRow = new LinearLayout(this);
+        navigationRow.setGravity(Gravity.CENTER);
         novelBottomPreviousButton = novelBottomButton("‹ 이전화", false, text, muted, border, red);
         Button bottomList = novelBottomButton("목록", false, text, muted, border, red);
         novelBottomNextButton = novelBottomButton("다음화 ›", true, text, muted, border, red);
@@ -1385,14 +1476,23 @@ public final class MainActivity extends Activity {
         for (int i = 0; i < bottomButtons.length; i++) {
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(48), 1f);
             if (i > 0) params.setMargins(dp(8), 0, 0, 0);
-            viewerBottomBar.addView(bottomButtons[i], params);
+            navigationRow.addView(bottomButtons[i], params);
         }
+        if (showTtsControls) {
+            viewerBottomBar.addView(ttsRow, new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, dp(40)));
+        }
+        LinearLayout.LayoutParams navigationParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, dp(48));
+        navigationParams.setMargins(0, showTtsControls ? dp(5) : 0, 0, 0);
+        viewerBottomBar.addView(navigationRow, navigationParams);
 
         viewerRoot.addView(novelScroll, matchMatch());
         viewerRoot.addView(viewerToolbar, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, dp(142), Gravity.TOP));
         FrameLayout.LayoutParams bottomParams = new FrameLayout.LayoutParams(
-                wide() ? dp(620) : ViewGroup.LayoutParams.MATCH_PARENT, dp(64),
+                wide() ? dp(620) : ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(showTtsControls ? 105 : 60),
                 Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
         viewerRoot.addView(viewerBottomBar, bottomParams);
         setContentView(viewerRoot);
@@ -1403,6 +1503,11 @@ public final class MainActivity extends Activity {
         restoreProgress = 0f;
         restoreEntryUri = null;
         novelScroll.post(() -> restoreNovelProgress(progress));
+        updateNovelTtsButtons();
+        if (novelTtsAutoPlayNext) {
+            novelTtsAutoPlayNext = false;
+            novelScroll.postDelayed(this::startNovelTts, 220L);
+        }
     }
 
     private String readNovelText(ImageEntry entry) {
@@ -1422,6 +1527,394 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "소설 파일을 읽을 수 없습니다.", Toast.LENGTH_LONG).show();
             return "파일을 불러오지 못했습니다.\n\n" + error.getMessage();
         }
+    }
+
+    private void initializeNovelTts() {
+        novelTts = new TextToSpeech(this, status -> {
+            novelTtsInitializationComplete = true;
+            if (status != TextToSpeech.SUCCESS || novelTts == null) {
+                novelTtsReady = false;
+                novelTtsPendingPlay = false;
+                runOnUiThread(this::updateNovelTtsButtons);
+                return;
+            }
+            novelTts.setAudioAttributes(new AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build());
+            int language = novelTts.setLanguage(Locale.KOREAN);
+            novelTtsReady = language != TextToSpeech.LANG_MISSING_DATA
+                    && language != TextToSpeech.LANG_NOT_SUPPORTED;
+            String savedVoice = preferences.getString(KEY_TTS_VOICE, "");
+            if (novelTtsReady && !savedVoice.isEmpty()) {
+                for (Voice voice : novelTts.getVoices()) {
+                    if (savedVoice.equals(voice.getName())) {
+                        novelTts.setVoice(voice);
+                        break;
+                    }
+                }
+            }
+            novelTts.setOnUtteranceProgressListener(new UtteranceProgressListener() {
+                @Override public void onStart(String utteranceId) {
+                }
+
+                @Override public void onDone(String utteranceId) {
+                    runOnUiThread(() -> finishNovelTtsSegment(utteranceId));
+                }
+
+                @Override public void onError(String utteranceId) {
+                    runOnUiThread(() -> {
+                        if (!utteranceId.equals(activeTtsUtterance)) return;
+                        novelTtsPlaying = false;
+                        updateNovelTtsButtons();
+                        Toast.makeText(MainActivity.this, "음성 재생 중 오류가 발생했습니다.", Toast.LENGTH_LONG).show();
+                    });
+                }
+            });
+            if (novelTtsPendingPlay) {
+                novelTtsPendingPlay = false;
+                runOnUiThread(this::startNovelTts);
+            }
+        });
+    }
+
+    private void prepareNovelTts(ImageEntry entry, String body, int prefixLength) {
+        novelTtsSegments.clear();
+        novelTtsEntryKey = "novel_tts_position_" + Integer.toHexString(entry.uri.toString().hashCode());
+        BreakIterator iterator = BreakIterator.getSentenceInstance(Locale.KOREAN);
+        iterator.setText(body);
+        int start = iterator.first();
+        for (int end = iterator.next(); end != BreakIterator.DONE; start = end, end = iterator.next()) {
+            addNovelTtsSegment(body, start, end, prefixLength);
+        }
+        if (novelTtsSegments.isEmpty() && !body.trim().isEmpty()) {
+            addNovelTtsSegment(body, 0, body.length(), prefixLength);
+        }
+        groupNovelTtsSegmentsForPauseMode();
+        novelTtsIndex = Math.max(0, Math.min(novelTtsSegments.size() - 1,
+                preferences.getInt(novelTtsEntryKey, 0)));
+    }
+
+    private void addNovelTtsSegment(String body, int rawStart, int rawEnd, int prefixLength) {
+        int start = rawStart;
+        int end = rawEnd;
+        while (start < end && Character.isWhitespace(body.charAt(start))) start++;
+        while (end > start && Character.isWhitespace(body.charAt(end - 1))) end--;
+        while (end - start > 3000) {
+            int split = Math.min(end, start + 3000);
+            int space = body.lastIndexOf(' ', split);
+            if (space > start + 1200) split = space;
+            String value = normalizeNovelTtsText(body.substring(start, split));
+            if (!value.isEmpty()) novelTtsSegments.add(new TtsSegment(value,
+                    prefixLength + start, prefixLength + split));
+            start = split;
+            while (start < end && Character.isWhitespace(body.charAt(start))) start++;
+        }
+        if (end > start) {
+            String value = normalizeNovelTtsText(body.substring(start, end));
+            if (!value.isEmpty()) novelTtsSegments.add(new TtsSegment(value,
+                    prefixLength + start, prefixLength + end));
+        }
+    }
+
+    private String normalizeNovelTtsText(String value) {
+        return value.replaceAll("[\\r\\n\\t\\f\\u00A0\\u3000 ]+", " ").trim();
+    }
+
+    private void groupNovelTtsSegmentsForPauseMode() {
+        if (novelTtsPauseMode >= 2 || novelTtsSegments.size() < 2) return;
+        int maximumCharacters = novelTtsPauseMode == 0 ? 900 : 360;
+        int maximumSentences = novelTtsPauseMode == 0 ? 6 : 2;
+        List<TtsSegment> original = new ArrayList<>(novelTtsSegments);
+        List<TtsSegment> grouped = new ArrayList<>();
+        StringBuilder spoken = new StringBuilder();
+        int groupStart = -1;
+        int groupEnd = -1;
+        int sentenceCount = 0;
+        for (TtsSegment segment : original) {
+            int combinedLength = spoken.length() + (spoken.length() == 0 ? 0 : 1)
+                    + segment.text.length();
+            if (spoken.length() > 0 && (combinedLength > maximumCharacters
+                    || sentenceCount >= maximumSentences)) {
+                grouped.add(new TtsSegment(spoken.toString(), groupStart, groupEnd));
+                spoken.setLength(0);
+                groupStart = -1;
+                sentenceCount = 0;
+            }
+            if (spoken.length() > 0) spoken.append(' ');
+            spoken.append(segment.text);
+            if (groupStart < 0) groupStart = segment.start;
+            groupEnd = segment.end;
+            sentenceCount++;
+        }
+        if (spoken.length() > 0) {
+            grouped.add(new TtsSegment(spoken.toString(), groupStart, groupEnd));
+        }
+        novelTtsSegments.clear();
+        novelTtsSegments.addAll(grouped);
+    }
+
+    private void toggleNovelTts() {
+        if (novelTtsPlaying) {
+            novelTtsPlaying = false;
+            novelTtsPendingPlay = false;
+            novelTtsSession++;
+            activeTtsUtterance = "";
+            if (novelTts != null) novelTts.stop();
+            updateNovelTtsButtons();
+        } else {
+            startNovelTts();
+        }
+    }
+
+    private void startNovelTts() {
+        if (!novelTtsEnabled) {
+            Toast.makeText(this, "소설 설정에서 TTS 기능을 켜주세요.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (novelTtsSegments.isEmpty()) {
+            Toast.makeText(this, "읽을 소설 본문이 없습니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (!novelTtsReady || novelTts == null) {
+            novelTtsPendingPlay = !novelTtsInitializationComplete;
+            Toast.makeText(this, novelTtsInitializationComplete
+                            ? "한국어 TTS 음성 엔진이 설치되어 있지 않습니다."
+                            : "한국어 음성 엔진을 준비하는 중입니다.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (novelTtsIndex >= novelTtsSegments.size()) novelTtsIndex = 0;
+        novelTtsPlaying = true;
+        speakCurrentNovelTtsSegment();
+    }
+
+    private void speakCurrentNovelTtsSegment() {
+        if (!novelTtsPlaying || novelTts == null || novelTtsIndex < 0
+                || novelTtsIndex >= novelTtsSegments.size()) return;
+        TtsSegment segment = novelTtsSegments.get(novelTtsIndex);
+        novelTts.setSpeechRate(novelTtsRate);
+        novelTts.setPitch(novelTtsPitch);
+        activeTtsUtterance = "novel-" + (++novelTtsSession) + "-" + novelTtsIndex;
+        highlightNovelTtsSegment(false);
+        preferences.edit().putInt(novelTtsEntryKey, novelTtsIndex).apply();
+        int result = novelTts.speak(segment.text, TextToSpeech.QUEUE_FLUSH, null, activeTtsUtterance);
+        if (result == TextToSpeech.ERROR) {
+            novelTtsPlaying = false;
+            updateNovelTtsButtons();
+            Toast.makeText(this, "선택한 음성으로 재생할 수 없습니다.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        updateNovelTtsButtons();
+    }
+
+    private void finishNovelTtsSegment(String utteranceId) {
+        if (!novelTtsPlaying || !utteranceId.equals(activeTtsUtterance)) return;
+        novelTtsIndex++;
+        if (novelTtsIndex < novelTtsSegments.size()) {
+            speakCurrentNovelTtsSegment();
+            return;
+        }
+        preferences.edit().putInt(novelTtsEntryKey, 0).apply();
+        novelTtsPlaying = false;
+        activeTtsUtterance = "";
+        updateNovelTtsButtons();
+        if (currentSeries != null && currentIndex >= 0
+                && currentIndex + 1 < currentSeries.episodes.size()
+                && currentSeries.episodes.get(currentIndex + 1).novel) {
+            novelTtsAutoPlayNext = true;
+            switchEpisode(currentIndex + 1);
+        } else {
+            novelTtsIndex = Math.max(0, novelTtsSegments.size() - 1);
+            highlightNovelTtsSegment(false);
+            Toast.makeText(this, "마지막 회차까지 모두 읽었습니다.", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void moveNovelTts(int direction) {
+        if (novelTtsSegments.isEmpty()) return;
+        novelTtsIndex = Math.max(0, Math.min(novelTtsSegments.size() - 1,
+                novelTtsIndex + direction));
+        preferences.edit().putInt(novelTtsEntryKey, novelTtsIndex).apply();
+        if (novelTtsPlaying) speakCurrentNovelTtsSegment();
+        else highlightNovelTtsSegment(false);
+    }
+
+    private void stopNovelTts(boolean clearHighlight) {
+        novelTtsPendingPlay = false;
+        novelTtsPlaying = false;
+        novelTtsSession++;
+        activeTtsUtterance = "";
+        if (novelTts != null) novelTts.stop();
+        if (clearHighlight && novelText != null) novelText.setText(novelTtsFullText);
+        updateNovelTtsButtons();
+    }
+
+    private void highlightNovelTtsSegment(boolean clear) {
+        if (novelText == null || novelTtsFullText.isEmpty()) return;
+        if (clear || novelTtsSegments.isEmpty()) {
+            novelText.setText(novelTtsFullText);
+            return;
+        }
+        TtsSegment segment = novelTtsSegments.get(Math.max(0,
+                Math.min(novelTtsIndex, novelTtsSegments.size() - 1)));
+        SpannableString highlighted = new SpannableString(novelTtsFullText);
+        highlighted.setSpan(new BackgroundColorSpan(darkTheme
+                        ? Color.rgb(82, 67, 25) : Color.rgb(255, 235, 148)),
+                segment.start, segment.end, SpannableString.SPAN_EXCLUSIVE_EXCLUSIVE);
+        novelText.setText(highlighted);
+        novelText.post(() -> {
+            if (novelText == null || novelScroll == null || novelText.getLayout() == null) return;
+            int line = novelText.getLayout().getLineForOffset(segment.start);
+            int y = Math.max(0, novelText.getLayout().getLineTop(line) + novelText.getTop() - dp(220));
+            novelScroll.smoothScrollTo(0, y);
+        });
+    }
+
+    private void cycleNovelTtsRate() {
+        float[] rates = {0.8f, 1f, 1.2f, 1.5f, 2f};
+        int closest = 0;
+        for (int i = 0; i < rates.length; i++) {
+            if (Math.abs(rates[i] - novelTtsRate) < 0.05f) { closest = i; break; }
+        }
+        novelTtsRate = rates[(closest + 1) % rates.length];
+        preferences.edit().putFloat(KEY_TTS_RATE, novelTtsRate).apply();
+        if (novelTtsRateButton != null) novelTtsRateButton.setText(ttsRateLabel());
+        if (novelTtsPlaying) speakCurrentNovelTtsSegment();
+    }
+
+    private String ttsRateLabel() {
+        return String.format(Locale.ROOT, "%.1f×", novelTtsRate);
+    }
+
+    private void showNovelTtsVoiceDialog() {
+        if (!novelTtsReady || novelTts == null || novelTts.getVoices() == null) {
+            Toast.makeText(this, "사용 가능한 한국어 음성을 찾는 중입니다.", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        List<Voice> voices = new ArrayList<>();
+        for (Voice voice : novelTts.getVoices()) {
+            if ("ko".equalsIgnoreCase(voice.getLocale().getLanguage())) voices.add(voice);
+        }
+        voices.sort((left, right) -> {
+            if (left.isNetworkConnectionRequired() != right.isNetworkConnectionRequired()) {
+                return left.isNetworkConnectionRequired() ? -1 : 1;
+            }
+            int quality = Integer.compare(right.getQuality(), left.getQuality());
+            return quality != 0 ? quality : left.getName().compareToIgnoreCase(right.getName());
+        });
+        if (voices.isEmpty()) {
+            Toast.makeText(this, "한국어 음성 데이터가 없습니다. 휴대전화 TTS 설정에서 내려받아 주세요.", Toast.LENGTH_LONG).show();
+            return;
+        }
+        String[] labels = new String[voices.size()];
+        int selected = 0;
+        String current = novelTts.getVoice() == null ? "" : novelTts.getVoice().getName();
+        for (int i = 0; i < voices.size(); i++) {
+            Voice voice = voices.get(i);
+            String source = voice.isNetworkConnectionRequired()
+                    ? "온라인 · 자연스러움" : "오프라인";
+            String quality = !voice.isNetworkConnectionRequired()
+                    && voice.getQuality() >= Voice.QUALITY_HIGH ? " · 고음질" : "";
+            labels[i] = "한국어 음성 " + (i + 1) + " · " + source + quality;
+            if (voices.get(i).getName().equals(current)) selected = i;
+        }
+        final int checked = selected;
+        new AlertDialog.Builder(this)
+                .setTitle("음성 선택")
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    Voice voice = voices.get(which);
+                    novelTts.setVoice(voice);
+                    preferences.edit().putString(KEY_TTS_VOICE, voice.getName()).apply();
+                    dialog.dismiss();
+                    if (novelTtsPlaying) speakCurrentNovelTtsSegment();
+                    else previewNovelTtsVoice();
+                })
+                .setNeutralButton("음성 세부 설정", (dialog, which) -> showNovelTtsOutputDialog())
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    private void previewNovelTtsVoice() {
+        if (!novelTtsReady || novelTts == null) return;
+        novelTts.setSpeechRate(novelTtsRate);
+        novelTts.setPitch(novelTtsPitch);
+        novelTts.speak("선택한 음성입니다. 편안한 소설 감상을 시작해 보세요.",
+                TextToSpeech.QUEUE_FLUSH, null, "novel-voice-preview-" + (++novelTtsSession));
+    }
+
+    private void showNovelTtsOutputDialog() {
+        String enginePackage = novelTts == null ? "" : novelTts.getDefaultEngine();
+        String engine = enginePackage != null && enginePackage.contains("google")
+                ? "Google 음성 서비스" : enginePackage == null || enginePackage.isEmpty()
+                ? "기본 음성 엔진" : enginePackage;
+        String[] options = {
+                "말하기 속도 변경 · 현재 " + ttsRateLabel(),
+                "음높이 변경 · 현재 " + ttsPitchLabel(),
+                "선택한 음성 미리 듣기",
+                "속도·음높이를 기본값으로 초기화",
+                "휴대전화 음성 데이터 관리 열기"
+        };
+        new AlertDialog.Builder(this)
+                .setTitle("음성 출력 설정\n" + engine + " · 한국어(대한민국)")
+                .setItems(options, (dialog, which) -> {
+                    if (which == 0) {
+                        cycleNovelTtsRate();
+                        previewNovelTtsVoice();
+                        novelText.postDelayed(this::showNovelTtsOutputDialog, 180L);
+                    } else if (which == 1) {
+                        cycleNovelTtsPitch();
+                        previewNovelTtsVoice();
+                        novelText.postDelayed(this::showNovelTtsOutputDialog, 180L);
+                    } else if (which == 2) {
+                        previewNovelTtsVoice();
+                    } else if (which == 3) {
+                        novelTtsRate = 1f;
+                        novelTtsPitch = 1f;
+                        preferences.edit().putFloat(KEY_TTS_RATE, novelTtsRate)
+                                .putFloat(KEY_TTS_PITCH, novelTtsPitch).apply();
+                        updateNovelTtsButtons();
+                        previewNovelTtsVoice();
+                    } else {
+                        launchSystemTtsSettings();
+                    }
+                })
+                .setNegativeButton("닫기", null)
+                .show();
+    }
+
+    private void cycleNovelTtsPitch() {
+        float[] pitches = {0.86f, 1f, 1.12f};
+        int closest = 0;
+        for (int i = 0; i < pitches.length; i++) {
+            if (Math.abs(pitches[i] - novelTtsPitch) < 0.04f) { closest = i; break; }
+        }
+        novelTtsPitch = pitches[(closest + 1) % pitches.length];
+        preferences.edit().putFloat(KEY_TTS_PITCH, novelTtsPitch).apply();
+        if (novelTtsPlaying) speakCurrentNovelTtsSegment();
+    }
+
+    private String ttsPitchLabel() {
+        return novelTtsPitch < 0.93f ? "차분" : novelTtsPitch > 1.07f ? "밝게" : "자연";
+    }
+
+    private void launchSystemTtsSettings() {
+        try {
+            startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+        } catch (Exception ignored) {
+            try {
+                startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            } catch (Exception error) {
+                Toast.makeText(this, "휴대전화 설정에서 TTS 또는 텍스트 읽어주기를 열어주세요.",
+                        Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    private void updateNovelTtsButtons() {
+        if (novelTtsPlayButton != null) novelTtsPlayButton.setText(novelTtsPlaying ? "Ⅱ" : "▶");
+        if (novelTtsRateButton != null) novelTtsRateButton.setText(ttsRateLabel());
+        if (novelTtsVoiceButton != null) novelTtsVoiceButton.setEnabled(novelTtsReady);
     }
 
     private void changeNovelFont(int amount) {
@@ -1793,6 +2286,35 @@ public final class MainActivity extends Activity {
                     preferences.edit().putBoolean(KEY_DARK_THEME, darkTheme).apply();
                     reopenViewer(true);
                 });
+        addSettingRow(content, "TTS 기능", new String[]{"ON", "OFF"},
+                novelTtsEnabled ? 0 : 1, panelText, value -> {
+                    novelTtsEnabled = value == 0;
+                    preferences.edit().putBoolean(KEY_TTS_ENABLED, novelTtsEnabled).apply();
+                    if (!novelTtsEnabled) stopNovelTts(true);
+                    reopenViewer(true);
+                });
+        addSettingRow(content, "TTS 조작바", new String[]{"펼침", "접힘"},
+                novelTtsControlsExpanded ? 0 : 1, panelText, value -> {
+                    novelTtsControlsExpanded = value == 0;
+                    preferences.edit().putBoolean(KEY_TTS_CONTROLS_EXPANDED,
+                            novelTtsControlsExpanded).apply();
+                    reopenViewer(true);
+                });
+        addSettingRow(content, "TTS 문장 간격", new String[]{"최소", "짧게", "원문"},
+                novelTtsPauseMode, panelText, value -> {
+                    novelTtsPauseMode = value;
+                    preferences.edit().putInt(KEY_TTS_PAUSE_MODE, novelTtsPauseMode).apply();
+                    reopenViewer(true);
+                });
+        int selectedPitch = novelTtsPitch < 0.93f ? 0 : novelTtsPitch > 1.07f ? 2 : 1;
+        addSettingRow(content, "TTS 음색", new String[]{"차분", "자연", "밝게"},
+                selectedPitch, panelText, value -> {
+                    float[] pitches = {0.86f, 1f, 1.12f};
+                    novelTtsPitch = pitches[value];
+                    preferences.edit().putFloat(KEY_TTS_PITCH, novelTtsPitch).apply();
+                    if (novelTtsPlaying) speakCurrentNovelTtsSegment();
+                    showNovelSettingsPanel();
+                });
 
         Button startOver = toolbarButton("읽기 위치를 처음으로");
         startOver.setBackground(roundStroke(darkTheme ? Color.rgb(18, 23, 34)
@@ -1809,7 +2331,9 @@ public final class MainActivity extends Activity {
         content.addView(startOver, startParams);
 
         TextView guide = label("본문 위 글자 조절 바의 − / + 버튼으로 12~30px까지 세밀하게 조절할 수 있습니다.\n\n"
-                + "선택한 글자 크기와 테마는 다른 소설과 앱 재실행 후에도 유지됩니다.",
+                + "TTS를 끄거나 조작바만 접을 수 있으며, 선택한 음성·문장 간격·음색은 모든 소설에 공통 적용됩니다.\n\n"
+                + "문장 간격 '최소'는 최대 6문장을 한 번에 합성해 엔진 재시작 공백을 줄입니다.\n\n"
+                + "온라인 고음질 음성은 더 자연스럽지만 인터넷 연결이 필요할 수 있습니다.",
                 11, panelMuted, Typeface.NORMAL);
         guide.setLineSpacing(dp(3), 1f);
         guide.setPadding(dp(2), dp(18), dp(2), 0);
@@ -1901,6 +2425,7 @@ public final class MainActivity extends Activity {
     private void releaseViewer() {
         autoAdvanceScheduled = false;
         autoAdvanceToken++;
+        if (novelText != null) stopNovelTts(false);
         viewerPanelOverlay = null;
         if (imageView != null) {
             imageView.shutdown();
@@ -1915,6 +2440,12 @@ public final class MainActivity extends Activity {
         novelFontValue = null;
         novelBottomPreviousButton = null;
         novelBottomNextButton = null;
+        novelTtsPlayButton = null;
+        novelTtsRateButton = null;
+        novelTtsVoiceButton = null;
+        novelTtsSegments.clear();
+        novelTtsFullText = "";
+        novelTtsEntryKey = "";
         previousButton = null;
         nextButton = null;
         viewerBookmarkButton = null;
@@ -2397,6 +2928,11 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         releaseViewer();
+        if (novelTts != null) {
+            novelTts.stop();
+            novelTts.shutdown();
+            novelTts = null;
+        }
         super.onDestroy();
     }
 
