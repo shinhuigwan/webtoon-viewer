@@ -112,6 +112,8 @@ public final class MobileCrawlerService extends Service {
     private final AtomicLong lastNotificationAt = new AtomicLong();
     private final Set<String> ipv4OnlyHosts = Collections.synchronizedSet(new HashSet<>());
     private volatile boolean cancelled;
+    private volatile String checkpointUrl = "";
+    private volatile int checkpointEpisode;
     private PowerManager.WakeLock wakeLock;
     private OkHttpClient imageClient;
 
@@ -274,6 +276,8 @@ public final class MobileCrawlerService extends Service {
         Map<String, String> cookieJar = parseCookieJar(intent.getStringExtra(EXTRA_COOKIE_JAR));
         String userAgent = value(intent.getStringExtra(EXTRA_USER_AGENT));
         String firstPageJson = intent.getStringExtra(EXTRA_FIRST_PAGE);
+        checkpointUrl = value(startUrl);
+        checkpointEpisode = startEpisode;
         int completed = 0;
         try {
             deletePartFiles(new File(getFilesDir(), "mobile_library"));
@@ -365,6 +369,8 @@ public final class MobileCrawlerService extends Service {
             int episode = link.episode;
             if (episode < requestedStart) continue;
             if (episode > requestedEnd) break;
+            checkpointUrl = link.url;
+            checkpointEpisode = episode;
             PageData data = firstData != null && firstData.episode == episode && !firstData.images.isEmpty()
                     ? firstData : fetchWebtoonPage(link.url, cookieBox, userAgent, seriesUrl, episode);
             String seriesTitle = !metadata.title.isEmpty() ? metadata.title
@@ -413,10 +419,13 @@ public final class MobileCrawlerService extends Service {
             if (!episodeMatch.find() || !seriesId.equals(episodeMatch.group(1))) {
                 throw new Exception("다음 소설 회차 주소가 같은 작품이 아닙니다.");
             }
+            checkpointUrl = currentUrl;
+            checkpointEpisode = Math.max(requestedStart, lastEpisode + 1);
             PageData data = firstData != null ? firstData
                     : fetchNovelPage(currentUrl, cookieBox[0], userAgent, previousUrl, captchaToken);
             firstData = null;
             int episode = data.episode;
+            checkpointEpisode = episode;
             if (episode < requestedStart) {
                 previousUrl = currentUrl;
                 currentUrl = validateNext(currentUrl, data.nextUrl, seriesId, true);
@@ -1528,6 +1537,10 @@ public final class MobileCrawlerService extends Service {
             properties.setProperty("cookieJar", value(intent.getStringExtra(EXTRA_COOKIE_JAR)));
             properties.setProperty("userAgent", value(intent.getStringExtra(EXTRA_USER_AGENT)));
             properties.setProperty("firstPage", value(intent.getStringExtra(EXTRA_FIRST_PAGE)));
+            properties.setProperty("resumeUrl", checkpointUrl.isEmpty()
+                    ? value(intent.getStringExtra(EXTRA_START_URL)) : checkpointUrl);
+            properties.setProperty("resumeEpisode", String.valueOf(checkpointEpisode > 0
+                    ? checkpointEpisode : intent.getIntExtra(EXTRA_START_EPISODE, 1)));
             properties.setProperty("status", status);
             if (error != null) properties.setProperty("error", error);
             try (FileOutputStream output = new FileOutputStream(new File(jobs, "last.properties"))) {
@@ -1546,6 +1559,8 @@ public final class MobileCrawlerService extends Service {
         update.putExtra("current", current);
         update.putExtra("total", total);
         update.putExtra("completedEpisodes", completedEpisodes);
+        update.putExtra("resumeUrl", checkpointUrl);
+        update.putExtra("resumeEpisode", checkpointEpisode);
         update.putExtra("finished", finished);
         if (error != null) update.putExtra("error", error);
         sendBroadcast(update);

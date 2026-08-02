@@ -38,6 +38,8 @@ import android.widget.TextView;
 import android.text.TextUtils;
 import android.util.LruCache;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -257,6 +259,19 @@ public final class MainActivity extends Activity {
                 downloadProgress.setProgress(Math.min(current, Math.max(1, total)));
             }
             if (finished) {
+                String resumeUrl = intent.getStringExtra("resumeUrl");
+                int resumeEpisode = intent.getIntExtra("resumeEpisode", 0);
+                if (intent.hasExtra("error") && resumeUrl != null && !resumeUrl.isEmpty()) {
+                    preferences.edit().putString(KEY_DOWNLOAD_URL, resumeUrl).apply();
+                    if (downloadUrlInput != null) downloadUrlInput.setText(resumeUrl);
+                    if (downloadStartInput != null && resumeEpisode > 0) {
+                        downloadStartInput.setText(String.valueOf(resumeEpisode));
+                    }
+                    if (downloadWebView != null && resumeUrl.contains("/novel/")) {
+                        downloadStatus.setText("중단된 회차를 열었습니다. 사람 확인 퍼즐을 완료한 뒤 시작을 누르세요.");
+                        downloadWebView.loadUrl(resumeUrl);
+                    }
+                }
                 scanInternalLibraryAndRebuild();
                 Toast.makeText(MainActivity.this, intent.hasExtra("error")
                         ? "다운로드를 완료하지 못했습니다." : "다운로드가 완료되어 보관함에 추가되었습니다.",
@@ -547,17 +562,17 @@ public final class MainActivity extends Activity {
 
         LinearLayout header = new LinearLayout(this);
         header.setGravity(Gravity.CENTER_VERTICAL);
-        header.setPadding(dp(12), dp(8), dp(16), dp(8));
+        header.setPadding(dp(10), dp(5), dp(12), dp(5));
         Button back = toolbarButton("‹ 보관함");
         back.setOnClickListener(view -> showLibrary());
-        TextView title = label("모바일 웹툰·소설 다운로드", 20, Color.WHITE, Typeface.BOLD);
-        title.setPadding(dp(12), 0, 0, 0);
-        header.addView(back, new LinearLayout.LayoutParams(dp(108), dp(48)));
-        header.addView(title, new LinearLayout.LayoutParams(0, dp(48), 1f));
+        TextView title = label("웹툰·소설 다운로드", 17, Color.WHITE, Typeface.BOLD);
+        title.setPadding(dp(8), 0, 0, 0);
+        header.addView(back, new LinearLayout.LayoutParams(dp(92), dp(40)));
+        header.addView(title, new LinearLayout.LayoutParams(0, dp(40), 1f));
 
         LinearLayout form = new LinearLayout(this);
         form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(dp(16), dp(12), dp(16), dp(12));
+        form.setPadding(dp(10), dp(7), dp(10), dp(8));
         form.setBackgroundColor(PAPER);
 
         downloadUrlInput = new EditText(this);
@@ -565,9 +580,9 @@ public final class MainActivity extends Activity {
         downloadUrlInput.setText(preferences.getString(KEY_DOWNLOAD_URL,
                 "https://sbxh9.com/webtoon/849149/nv-849149-1"));
         downloadUrlInput.setHint("작품 또는 회차 URL");
-        downloadUrlInput.setTextSize(14);
-        downloadUrlInput.setPadding(dp(12), 0, dp(12), 0);
-        downloadUrlInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 10));
+        downloadUrlInput.setTextSize(12);
+        downloadUrlInput.setPadding(dp(9), 0, dp(9), 0);
+        downloadUrlInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 8));
 
         LinearLayout range = new LinearLayout(this);
         range.setGravity(Gravity.CENTER_VERTICAL);
@@ -576,27 +591,32 @@ public final class MainActivity extends Activity {
         downloadStartInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         downloadStartInput.setHint("시작 회차");
         downloadStartInput.setText("1");
-        downloadStartInput.setPadding(dp(12), 0, dp(12), 0);
-        downloadStartInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 10));
-        TextView rangeSeparator = label("~", 16, MUTED, Typeface.BOLD);
+        downloadStartInput.setTextSize(12);
+        downloadStartInput.setPadding(dp(8), 0, dp(8), 0);
+        downloadStartInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 8));
+        TextView rangeSeparator = label("~", 13, MUTED, Typeface.BOLD);
         rangeSeparator.setGravity(Gravity.CENTER);
         downloadEndInput = new EditText(this);
         downloadEndInput.setSingleLine(true);
         downloadEndInput.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
         downloadEndInput.setHint("종료 회차");
         downloadEndInput.setText("1");
-        downloadEndInput.setPadding(dp(12), 0, dp(12), 0);
-        downloadEndInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 10));
+        downloadEndInput.setTextSize(12);
+        downloadEndInput.setPadding(dp(8), 0, dp(8), 0);
+        downloadEndInput.setBackground(roundStroke(Color.WHITE, LINE, 1, 8));
         downloadUntilFinal = new CheckBox(this);
         downloadUntilFinal.setText("최종 회차까지");
+        downloadUntilFinal.setTextSize(11);
+        downloadUntilFinal.setButtonTintList(android.content.res.ColorStateList.valueOf(ACCENT));
+        downloadUntilFinal.setPadding(0, 0, 0, 0);
         downloadUntilFinal.setTextColor(TEXT);
         downloadUntilFinal.setOnCheckedChangeListener((button, checked) ->
                 downloadEndInput.setEnabled(!checked));
-        range.addView(downloadStartInput, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        range.addView(rangeSeparator, new LinearLayout.LayoutParams(dp(30), dp(48)));
-        range.addView(downloadEndInput, new LinearLayout.LayoutParams(0, dp(48), 1f));
-        LinearLayout.LayoutParams finalParams = new LinearLayout.LayoutParams(dp(126), dp(48));
-        finalParams.setMargins(dp(8), 0, 0, 0);
+        range.addView(downloadStartInput, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        range.addView(rangeSeparator, new LinearLayout.LayoutParams(dp(22), dp(36)));
+        range.addView(downloadEndInput, new LinearLayout.LayoutParams(0, dp(36), 1f));
+        LinearLayout.LayoutParams finalParams = new LinearLayout.LayoutParams(dp(112), dp(36));
+        finalParams.setMargins(dp(5), 0, 0, 0);
         range.addView(downloadUntilFinal, finalParams);
 
         LinearLayout actions = new LinearLayout(this);
@@ -604,36 +624,40 @@ public final class MainActivity extends Activity {
         Button start = primaryButton("접속 확인 · 시작");
         open.setOnClickListener(view -> openDownloadPage());
         start.setOnClickListener(view -> startDownloadFromWebView());
-        actions.addView(open, new LinearLayout.LayoutParams(0, dp(50), 1f));
-        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(0, dp(50), 1f);
-        startParams.setMargins(dp(8), 0, 0, 0);
+        open.setTextSize(12);
+        start.setTextSize(12);
+        actions.addView(open, new LinearLayout.LayoutParams(0, dp(40), 1f));
+        LinearLayout.LayoutParams startParams = new LinearLayout.LayoutParams(0, dp(40), 1f);
+        startParams.setMargins(dp(6), 0, 0, 0);
         actions.addView(start, startParams);
 
         LinearLayout secondary = new LinearLayout(this);
         Button resume = toolbarButton("마지막 작업 재개");
         Button cancel = toolbarButton("다운로드 중지");
+        resume.setTextSize(11);
+        cancel.setTextSize(11);
         resume.setOnClickListener(view -> resumeLastDownload());
         cancel.setOnClickListener(view -> {
             stopService(new Intent(this, MobileCrawlerService.class));
             if (downloadStatus != null) downloadStatus.setText("다운로드를 중지했습니다.");
         });
-        secondary.addView(resume, new LinearLayout.LayoutParams(0, dp(44), 1f));
-        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0, dp(44), 1f);
-        cancelParams.setMargins(dp(8), 0, 0, 0);
+        secondary.addView(resume, new LinearLayout.LayoutParams(0, dp(34), 1f));
+        LinearLayout.LayoutParams cancelParams = new LinearLayout.LayoutParams(0, dp(34), 1f);
+        cancelParams.setMargins(dp(6), 0, 0, 0);
         secondary.addView(cancel, cancelParams);
 
-        downloadStatus = label("고속 6개 병렬 · 균형 WebP 82\n작품 URL과 시작·종료 회차를 입력한 뒤 페이지를 열어 시작하세요.", 12, MUTED, Typeface.NORMAL);
-        downloadStatus.setPadding(dp(4), dp(7), dp(4), dp(4));
+        downloadStatus = label("6개 병렬 · WebP 82 · 페이지를 확인한 뒤 시작하세요.", 10, MUTED, Typeface.NORMAL);
+        downloadStatus.setPadding(dp(2), dp(4), dp(2), dp(2));
         downloadProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
         downloadProgress.setMax(1);
         downloadProgress.setProgressTintList(android.content.res.ColorStateList.valueOf(ACCENT));
 
-        form.addView(downloadUrlInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)));
-        LinearLayout.LayoutParams rangeParams = matchWrap(); rangeParams.setMargins(0, dp(8), 0, 0);
+        form.addView(downloadUrlInput, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(38)));
+        LinearLayout.LayoutParams rangeParams = matchWrap(); rangeParams.setMargins(0, dp(5), 0, 0);
         form.addView(range, rangeParams);
-        LinearLayout.LayoutParams actionsParams = matchWrap(); actionsParams.setMargins(0, dp(8), 0, 0);
+        LinearLayout.LayoutParams actionsParams = matchWrap(); actionsParams.setMargins(0, dp(5), 0, 0);
         form.addView(actions, actionsParams);
-        LinearLayout.LayoutParams secondaryParams = matchWrap(); secondaryParams.setMargins(0, dp(7), 0, 0);
+        LinearLayout.LayoutParams secondaryParams = matchWrap(); secondaryParams.setMargins(0, dp(4), 0, 0);
         form.addView(secondary, secondaryParams);
         form.addView(downloadStatus, matchWrap());
         form.addView(downloadProgress, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(5)));
@@ -646,12 +670,35 @@ public final class MainActivity extends Activity {
         webSettings.setUserAgentString(webSettings.getUserAgentString());
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(downloadWebView, true);
+        downloadWebView.addJavascriptInterface(new DownloadUrlBridge(), "LongtoonUrlBridge");
         downloadWebView.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                syncDownloadUrl(request.getUrl().toString());
+                return false;
+            }
+
+            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                syncDownloadUrl(url);
+                return false;
+            }
+
+            @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
+                syncDownloadUrl(url);
+            }
+
+            @Override public void doUpdateVisitedHistory(WebView view, String url, boolean isReload) {
+                syncDownloadUrl(url);
+            }
+
             @Override public void onPageFinished(WebView view, String url) {
+                syncDownloadUrl(url);
                 String previous = lastDownloadResult();
                 if (downloadStatus != null) downloadStatus.setText(previous == null
                         ? "페이지가 열렸습니다. 웹툰 이미지 또는 소설 본문이 보이면 시작하세요." : previous);
-                if (downloadUrlInput != null) downloadUrlInput.setText(url);
+                view.evaluateJavascript("(() => {if(window.__longtoonUrlSync)return;window.__longtoonUrlSync=true;"
+                        + "const send=()=>{try{LongtoonUrlBridge.update(location.href)}catch(e){}};"
+                        + "for(const n of ['pushState','replaceState']){const o=history[n];history[n]=function(){const r=o.apply(this,arguments);send();return r;}}"
+                        + "addEventListener('popstate',send);addEventListener('hashchange',send);setInterval(send,1000);send();})()", null);
                 if (downloadStartInput != null && downloadEndInput != null
                         && (downloadStartInput.getText().toString().trim().isEmpty()
                         || "1".equals(downloadStartInput.getText().toString().trim()))
@@ -676,8 +723,8 @@ public final class MainActivity extends Activity {
         });
 
         root.addView(header, matchWrap());
-        root.addView(form, matchWrap());
         root.addView(downloadWebView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        root.addView(form, matchWrap());
         setContentView(root);
         openDownloadPage();
     }
@@ -692,6 +739,24 @@ public final class MainActivity extends Activity {
         preferences.edit().putString(KEY_DOWNLOAD_URL, url).apply();
         downloadStatus.setText("페이지를 여는 중입니다…");
         downloadWebView.loadUrl(url);
+    }
+
+    private void syncDownloadUrl(String url) {
+        if (url == null || (!url.startsWith("https://") && !url.startsWith("http://"))) return;
+        runOnUiThread(() -> {
+            if (downloadUrlInput != null && !url.equals(downloadUrlInput.getText().toString())) {
+                downloadUrlInput.setText(url);
+                downloadUrlInput.setSelection(url.length());
+            }
+            preferences.edit().putString(KEY_DOWNLOAD_URL, url).apply();
+        });
+    }
+
+    private final class DownloadUrlBridge {
+        @JavascriptInterface
+        public void update(String url) {
+            syncDownloadUrl(url);
+        }
     }
 
     private void startDownloadFromWebView() {
@@ -833,15 +898,20 @@ public final class MainActivity extends Activity {
         }
         try (FileInputStream input = new FileInputStream(job)) {
             Properties p = new Properties(); p.load(input);
-            Intent service = createCrawlerIntent(p.getProperty("startUrl", ""),
-                    Integer.parseInt(p.getProperty("startEpisode", "1")),
-                    Integer.parseInt(p.getProperty("endEpisode", "0")),
-                    Boolean.parseBoolean(p.getProperty("untilFinal", "false")),
-                    p.getProperty("cookie", ""), p.getProperty("cookieJar", ""),
-                    p.getProperty("userAgent", ""),
-                    p.getProperty("firstPage", ""));
-            startCrawlerService(service);
-            if (downloadStatus != null) downloadStatus.setText("마지막 작업을 이어서 다운로드합니다.");
+            String resumeUrl = p.getProperty("resumeUrl", p.getProperty("startUrl", ""));
+            int resumeEpisode = Integer.parseInt(p.getProperty("resumeEpisode",
+                    p.getProperty("startEpisode", "1")));
+            int endEpisode = Integer.parseInt(p.getProperty("endEpisode", "0"));
+            boolean untilFinal = Boolean.parseBoolean(p.getProperty("untilFinal", "false"));
+            if (downloadUrlInput != null) downloadUrlInput.setText(resumeUrl);
+            if (downloadStartInput != null) downloadStartInput.setText(String.valueOf(resumeEpisode));
+            if (downloadEndInput != null && endEpisode > 0) downloadEndInput.setText(String.valueOf(endEpisode));
+            if (downloadUntilFinal != null) downloadUntilFinal.setChecked(untilFinal);
+            preferences.edit().putString(KEY_DOWNLOAD_URL, resumeUrl).apply();
+            if (downloadWebView != null) downloadWebView.loadUrl(resumeUrl);
+            if (downloadStatus != null) {
+                downloadStatus.setText("중단된 " + resumeEpisode + "화를 열었습니다. 사람 확인이 나오면 퍼즐 완료 후 시작을 누르세요.");
+            }
         } catch (Exception error) {
             Toast.makeText(this, "마지막 작업 정보를 읽지 못했습니다.", Toast.LENGTH_LONG).show();
         }
