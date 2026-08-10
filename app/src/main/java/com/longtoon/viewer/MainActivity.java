@@ -99,6 +99,7 @@ public final class MainActivity extends Activity {
     private static final String KEY_TTS_PAUSE_MODE = "novel_tts_pause_mode_v1";
     private static final String KEY_DOWNLOAD_URL = "mobile_download_url_v1";
     private static final String KEY_LIBRARY_BACKGROUND = "app_theme_v3";
+    private static final String KEY_LAST_EPISODE_PREFIX = "last_episode_v1_";
     private static final String STATE_SCREEN = "screen";
     private static final String STATE_SERIES = "series";
     private static final String STATE_ENTRY = "entry";
@@ -141,6 +142,7 @@ public final class MainActivity extends Activity {
             "회차 목록", "뷰어 설정", "소설 설정", "설정 닫기",
             "‹  작품 목록", "전체 작품", "★ 북마크", "✓ 완료",
             "이어보기", "이전화", "다음화", "다음화 ›", "‹ 이전화",
+            "화부터 읽기", "책갈피만", "전체 회차", "책갈피한 회차가 없습니다.",
             "책갈피", "목록", "이미지 폭", "글자 크기", "글자",
             "테마", "다크", "라이트", "기본", "와이드", "전체",
             "둔감", "보통", "민감", "작게", "크게", "회차 없음",
@@ -210,6 +212,8 @@ public final class MainActivity extends Activity {
     private SeriesGroup currentSeries;
     private int currentIndex = -1;
     private boolean bookmarksOnly;
+    private boolean seriesBookmarksOnly;
+    private final List<ImageEntry> visibleEpisodes = new ArrayList<>();
 
     private GridView libraryGrid;
     private GridView episodeGrid;
@@ -999,6 +1003,10 @@ public final class MainActivity extends Activity {
     private void showSeries(SeriesGroup series) {
         saveCurrentProgress();
         releaseViewer();
+        boolean enteringFromLibrary = currentScreen == Screen.LIBRARY;
+        boolean changingSeries = currentSeries == null || !currentSeries.key.equals(series.key);
+        if (enteringFromLibrary || changingSeries) seriesBookmarksOnly = false;
+        if (seriesBookmarksOnly && bookmarkCount(series) == 0) seriesBookmarksOnly = false;
         UiTheme theme = uiTheme();
         getWindow().setStatusBarColor(theme.chrome);
         getWindow().setNavigationBarColor(theme.chrome);
@@ -1050,17 +1058,65 @@ public final class MainActivity extends Activity {
         summary.addView(readLabel, new LinearLayout.LayoutParams(0, dp(38), 1f));
         summary.addView(bookmarkLabel, new LinearLayout.LayoutParams(0, dp(38), 1f));
 
+        int lastIndex = lastEpisodeIndex(series);
+        LinearLayout quickActions = new LinearLayout(this);
+        quickActions.setGravity(Gravity.CENTER_VERTICAL);
+        quickActions.setPadding(dp(wide() ? 32 : 18), dp(2), dp(wide() ? 32 : 18), dp(8));
+
+        ImageEntry continueEntry = series.episodes.isEmpty() ? null
+                : series.episodes.get(lastIndex >= 0 ? lastIndex : 0);
+        String continueText = continueEntry == null ? "▶  회차 없음"
+                : lastIndex >= 0 ? "▶  이어보기 · " + episodeShortTitle(continueEntry)
+                : "▶  " + episodeShortTitle(continueEntry) + "부터 읽기";
+        Button continueButton = toolbarButton(continueText);
+        continueButton.setTextColor(Color.WHITE);
+        continueButton.setBackground(roundStroke(theme.accent, theme.accent, 1, 13));
+        continueButton.setEnabled(continueEntry != null);
+        continueButton.setOnClickListener(view -> {
+            int index = lastEpisodeIndex(series);
+            openEpisode(index >= 0 ? index : 0);
+        });
+
+        Button episodeBookmarkFilter = toolbarButton(seriesBookmarksOnly
+                ? "☰  전체 회차" : "★  책갈피만 " + bookmarkCount(series));
+        episodeBookmarkFilter.setTextColor(theme.cardText);
+        episodeBookmarkFilter.setBackground(roundStroke(theme.card, theme.border, 1, 13));
+        episodeBookmarkFilter.setEnabled(seriesBookmarksOnly || bookmarkCount(series) > 0);
+        episodeBookmarkFilter.setOnClickListener(view -> {
+            seriesBookmarksOnly = !seriesBookmarksOnly;
+            showSeries(series);
+        });
+
+        LinearLayout.LayoutParams quickLeft = new LinearLayout.LayoutParams(0, dp(46), 1.35f);
+        quickLeft.setMarginEnd(dp(8));
+        quickActions.addView(continueButton, quickLeft);
+        quickActions.addView(episodeBookmarkFilter, new LinearLayout.LayoutParams(0, dp(46), 1f));
+
+        visibleEpisodes.clear();
+        for (ImageEntry episode : series.episodes) {
+            if (!seriesBookmarksOnly || bookmarked(episode)) visibleEpisodes.add(episode);
+        }
+
         episodeGrid = grid();
         episodeGrid.setBackgroundColor(Color.TRANSPARENT);
         episodeGrid.setNumColumns(wide() ? 2 : 1);
-        episodeGrid.setAdapter(new EpisodeAdapter(series.episodes));
-        episodeGrid.setOnItemClickListener((parent, view, position, id) -> openEpisode(position));
+        episodeGrid.setAdapter(new EpisodeAdapter(visibleEpisodes));
+        episodeGrid.setOnItemClickListener((parent, view, position, id) -> {
+            ImageEntry selected = visibleEpisodes.get(position);
+            openEpisode(series.episodes.indexOf(selected));
+        });
 
         root.addView(header, matchWrap());
         root.addView(summary, matchWrap());
+        root.addView(quickActions, matchWrap());
         root.addView(episodeGrid, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         shell.addView(root, matchMatch());
         setContentView(shell);
+
+        if (!seriesBookmarksOnly && lastIndex >= 0) {
+            final int target = lastIndex;
+            episodeGrid.post(() -> episodeGrid.setSelection(target));
+        }
     }
 
     private void openEpisode(int index) {
@@ -1068,6 +1124,7 @@ public final class MainActivity extends Activity {
         currentScreen = Screen.VIEWER;
         currentIndex = index;
         ImageEntry entry = currentEntry();
+        rememberLastEpisode(currentSeries, entry);
         setRead(entry, true);
 
         if (entry.novel) {
@@ -1958,6 +2015,7 @@ public final class MainActivity extends Activity {
         }
         currentIndex = index;
         ImageEntry entry = currentEntry();
+        rememberLastEpisode(currentSeries, entry);
         setRead(entry, true);
         autoAdvanceScheduled = false;
         autoAdvanceToken++;
@@ -2683,6 +2741,31 @@ public final class MainActivity extends Activity {
 
     private boolean bookmarked(ImageEntry entry) {
         return entry != null && bookmarkedEntries.contains(entry.uri.toString());
+    }
+
+    private String lastEpisodePreferenceKey(SeriesGroup series) {
+        return KEY_LAST_EPISODE_PREFIX + series.key;
+    }
+
+    private void rememberLastEpisode(SeriesGroup series, ImageEntry entry) {
+        if (series == null || entry == null) return;
+        preferences.edit().putString(lastEpisodePreferenceKey(series), entry.uri.toString()).apply();
+    }
+
+    private int lastEpisodeIndex(SeriesGroup series) {
+        if (series == null || series.episodes.isEmpty()) return -1;
+        String savedUri = preferences.getString(lastEpisodePreferenceKey(series), "");
+        if (!savedUri.isEmpty()) {
+            for (int i = 0; i < series.episodes.size(); i++) {
+                if (savedUri.equals(series.episodes.get(i).uri.toString())) return i;
+            }
+        }
+
+        // 이전 버전에서 이미 읽은 데이터도 곧바로 이어보기에 활용한다.
+        for (int i = series.episodes.size() - 1; i >= 0; i--) {
+            if (read(series.episodes.get(i))) return i;
+        }
+        return -1;
     }
 
     private int readCount(SeriesGroup series) {
